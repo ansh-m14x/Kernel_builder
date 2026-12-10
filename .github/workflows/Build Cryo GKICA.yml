@@ -95,10 +95,10 @@ jobs:
       KERNEL_TAG: GKICA${{ matrix.ksu == 'noksu' && '-NoKSU' || '' }}
       KERNEL_LOC_DIR: common_${{ matrix.base }}${{ matrix.ksu == 'noksu' && '_noksu' || '' }}
       KERNEL_NAME: gkica
-      KERNEL_REPO: https://github.com/Codename-riho/Kernel_builder.git
+      KERNEL_REPO: https://github.com/ansh-m14x/Kernel_builder.git
       KERNEL_BRANCH: GKICA
       DEFCONFIG_NAME: gki_defconfig
-      LOCAL_VERSION: -Cryo-GKICA
+      LOCAL_VERSION: -Ansh-m14x-GKICA
       OUTPUT_NAME: Image.${{ matrix.base }}.${{ matrix.ksu }}
       WORK_DIR: ${{ github.workspace }}
       
