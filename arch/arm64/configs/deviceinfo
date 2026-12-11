@@ -15,6 +15,7 @@ deviceinfo_kernel_clang_branch="main-kernel"
 deviceinfo_kernel_clang_revision="r614150"
 deviceinfo_kernel_llvm_compile="true"
 deviceinfo_kernel_use_lld="true"
+deviceinfo_kernel_disable_modules="true"
 
 deviceinfo_kernel_image_name="Image"
 deviceinfo_ramdisk_compression="lz4"
