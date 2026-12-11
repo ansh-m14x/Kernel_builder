@@ -1,0 +1,62 @@
+name: Build Ubuntu Touch kernel
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [builders]
+
+env:
+  # A UBports device repo that contains build.sh (similar Qualcomm SoC / Android 13).
+  # Browse: https://gitlab.com/ubports/porting/community-ports
+  DEVICE_TEMPLATE: "https://gitlab.com/ubports/porting/community-ports/CHANGE-ME.git"
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout ubuntu-touch branch
+        uses: actions/checkout@v4
+        with:
+          ref: ubuntu-touch
+
+      - name: Check device files exist
+        run: |
+          for f in device/deviceinfo device/bootconfig device/dtb; do
+            [ -f "$f" ] || { echo "Missing $f on ubuntu-touch branch"; exit 1; }
+          done
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential \
+            ca-certificates cpio curl flex git kmod libssl-dev libtinfo5 python2 \
+            sudo unzip wget xz-utils jq \
+            android-sdk-libsparse-utils python3 lz4 device-tree-compiler
+
+      - name: Get build.sh from device template
+        run: |
+          git clone --depth 1 "$DEVICE_TEMPLATE" build_dir
+          cp -r device/. build_dir/
+          ls -la build_dir
+
+      - name: Build kernel
+        working-directory: build_dir
+        run: |
+          chmod +x build.sh
+          ./build.sh -b workdir 2>&1 | tee ../build.log
+
+      - name: Collect images
+        if: always()
+        run: |
+          mkdir -p artifacts
+          find build_dir -maxdepth 4 \( -name "boot.img" -o -name "vendor_boot.img" \
+            -o -name "dtbo.img" -o -name "*.tar.xz" \) -exec cp {} artifacts/ \;
+          cp build.log artifacts/ || true
+
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ut-kernel-tapas
+          path: artifacts/
