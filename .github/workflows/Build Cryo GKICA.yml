@@ -2688,45 +2688,48 @@ jobs:
           find ./artifacts -name "Image.*" -exec cp {} AnyKernel3/ \;
           ls AnyKernel3/Image.*
           
-          # Create banner             
+                    # Create banner             
           cat > AnyKernel3/banner << 'EOF'
           +--------------------- * - + - * ---------------------+
+
           |                                                     |
-          |                           __                        |
-          |                           ##                        |
-          |                          ####                       |
-          |                         ##""##                      |
-          |                        ##"  "##                     |
-          |          ___           ##_  _##           ___       |
-          |          "#########_    "####"    _#########"       |
-          |            ##_   "##_    "##"    _##"   _##         |
-          |             "##_   ##_  _ ## _  _##   _##"          |
-          |               ########__######__########            |
-          |                       _########_                    |
-          |                       "########"                    |
-          |               ########""######""########            |
-          |             _##"   ##"  " ## "  "##   "##_          |
-          |            ##"   _##"    _##_    "##_   "##         |
-          |          _#########"    _####_    "#########_       |
-          |          """           ##"  "##           """       |
-          |                        ##_  _##                     |
-          |                         ##__##                      |
-          |                          ####                       |
-          |                           ##                        |
-          |                           ""                        |
+          |                    _,.-------.,_                    |
+          |                ,;~'             '~;,                |
+          |              ,;                     ;,              |
+          |             ;                         ;             |
+          |            ,'                         ',            |
+          |           ,;                           ;,           |
+          |           ; ;      .           .      ; ;           |
+          |           | ;   ______       ______   ; |           |
+          |           |  `/~"     ~" . "~     "~\'  |           |
+          |           |  ~  ,-~~~^~, | ,~^~~~-,  ~  |           |
+          |            |   |        }:{        |   |            |
+          |            |   l       / | \       !   |            |
+          |            .~  (__,.--" .^. "--.,__)  ~.            |
+          |            |     ---;' / | \ `;---     |            |
+          |             \__.       \/^\/       .__/             |
+          |              V| \                 / |V              |
+          |               | |T~\___!___!___/~T| |               |
+          |               | |`IIII_I_I_I_IIII'| |               |
+          |               |  \,III I I I III,/  |               |
+          |                \   `~~~~~~~~~~'    /                |
+          |                  \   .       .   /                  |
+          |                    \.    ^    ./                    |
+          |                      ^~~~^~~~^                      |
           |                                                     |
-          |                C R Y O   K E R N E L                |
-          |   -----*  Forged in the cold of Snezhnaya  *-----   |
-          |                    by Dyatzhya                    |
+          |               L O T U S   K E R N E L               |
+          |   -----*  Risen from the depths of shadow  *-----   |
+          |                    by Ansh-m14x                     |
           |                                                     |
           +--------------------- * - + - * ---------------------+
+
           |                                                     |
-          |  * CRYO AUTHORITY ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ |
+          |  * LOTUS AUTHORITY ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ |
           |   • Full LTO + Tick Rate 250 HZ                     |
           |   • Extra TCP Congestion With BBR v3 Support        |
           |   • Seasoned Stock Kernel                           |
           |                                                     |
-          |  * E.T.I.R (TOOLCHAIN) ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~|
+          |  * E.T.I.R (TOOLCHAIN) ~~~~~~~~~~~~~~~~~~~~~~~~~~~~ |
           |   • Custom Clang  / AOSP Clang r614150              |
           |                                                     |
           |  * YOUR AUTHORITY (ROOT & SECURITY) ~~~~~~~~~~~~~~~ |
@@ -2735,22 +2738,23 @@ jobs:
           |   • Metamodule Nomount built-in Support             |
           |   • Baseband-guard v1 Support                       |
           |                                                     |
-          |  * SNOWBOUND EXTRAS ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ |
+          |  * SHADOW EXTRAS ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ |
           |   • Droidspaces Support with the note activated     |
           |   • Kprofiles Support                               |
           |                                                     |
           +--------------------- * - + - * ---------------------+
+
           |                                                     |
-          |  Before you defy fate, how good you are  :          |
+          |  Before you defy fate, make sure that :             |
           |   • Your device is compatible                       |
           |   • You have a backup of your current kernel        |
           |                                                     |
-          |               Cold. Sharp. Unyielding.              |
+          |               Dark. Sharp. Unyielding.              |
           |              Powered by Github Actions              |
           +--------------------- * - + - * ---------------------+
-          Installing Cryo Kernel...
+          Installing Lotus Kernel...
           EOF
-          
+
           # Create ZIP
           DATE_WIB=$(TZ=Asia/Jakarta date +'%Y-%m-%d')
           ZIP_NAME="lotus-Kernel_AK3-${DATE_WIB}.zip"
