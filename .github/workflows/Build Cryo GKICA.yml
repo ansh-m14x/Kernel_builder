@@ -2682,7 +2682,7 @@ jobs:
           set -e
 
           # Clone AnyKernel3
-          git clone --depth=1 https://github.com/Codename-riho/AnyKernel3.git -b master AnyKernel3
+          git clone --depth=1 https://github.com/ansh-m14x/AnyKernel3.git -b master AnyKernel3
 
           # Copy kernel images
           find ./artifacts -name "Image.*" -exec cp {} AnyKernel3/ \;
@@ -2753,7 +2753,7 @@ jobs:
           
           # Create ZIP
           DATE_WIB=$(TZ=Asia/Jakarta date +'%Y-%m-%d')
-          ZIP_NAME="CryoKernel_AK3-${DATE_WIB}.zip"
+          ZIP_NAME="lotus-Kernel_AK3-${DATE_WIB}.zip"
           cd AnyKernel3
           # anykernel.sh aborts unless SHA256SUMS covers the selected image
           sha256sum Image.* > SHA256SUMS
@@ -2769,7 +2769,7 @@ jobs:
         if: needs.build-kernels.result == 'success'
         uses: actions/upload-artifact@v7
         with:
-          name: CryoKernel-AK3-${{ steps.package.outputs.date_wib }}
+          name: lotus-Kernel-AK3-${{ steps.package.outputs.date_wib }}
           path: ${{ env.ZIP_NAME }}
           archive: false
           retention-days: 30
