@@ -12,6 +12,7 @@ deviceinfo_kernel_image_name="Image"
 deviceinfo_ramdisk_compression="lz4"
 
 deviceinfo_halium_version="13"
+deviceinfo_rootfs_channel="20.04/arm64/android9plus/devel"
 deviceinfo_bootimg_header_version="4"
 
 deviceinfo_flash_pagesize="4096"
@@ -20,8 +21,5 @@ deviceinfo_flash_offset_kernel="0x00008000"
 deviceinfo_flash_offset_ramdisk="0x01000000"
 deviceinfo_flash_offset_tags="0x00000100"
 deviceinfo_flash_offset_dtb="0x01f00000"
-
-deviceinfo_bootimg_prebuilt_dtb="dtb"
-deviceinfo_vendor_bootconfig_path="bootconfig"
 
 deviceinfo_use_overlaystore="true"
