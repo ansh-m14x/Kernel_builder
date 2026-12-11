@@ -6,9 +6,8 @@ on:
     branches: [builders]
 
 env:
-  # A UBports device repo that contains build.sh (similar Qualcomm SoC / Android 13).
-  # Browse: https://gitlab.com/ubports/porting/community-ports
-  DEVICE_TEMPLATE: "https://gitlab.com/ubports/porting/community-ports/CHANGE-ME.git"
+  BUILD_TOOLS_REPO: "https://gitlab.com"
+  BUILD_TOOLS_BRANCH: "halium-13.0"
 
 jobs:
   build:
@@ -20,9 +19,9 @@ jobs:
         with:
           ref: ubuntu-touch
 
-      - name: Check device files exist
+      - name: Check deviceinfo and gki_defconfig exist
         run: |
-          for f in device/deviceinfo device/bootconfig device/dtb; do
+          for f in arch/arm64/configs/deviceinfo arch/arm64/configs/gki_defconfig; do
             [ -f "$f" ] || { echo "Missing $f on ubuntu-touch branch"; exit 1; }
           done
 
@@ -32,26 +31,35 @@ jobs:
           sudo apt-get install -y bc bison build-essential \
             ca-certificates cpio curl flex git kmod libssl-dev libtinfo5 python2 \
             sudo unzip wget xz-utils jq \
-            android-sdk-libsparse-utils python3 lz4 device-tree-compiler
+            android-sdk-libsparse-utils python3 lz4 device-tree-compiler \
+            e2fsprogs dosfstools simg2img img2simg
 
-      - name: Get build.sh from device template
+      - name: Set up UBports build tools and copy deviceinfo
         run: |
-          git clone --depth 1 "$DEVICE_TEMPLATE" build_dir
-          cp -r device/. build_dir/
+          mkdir -p build_dir/build
+          git clone --depth 1 -b "$BUILD_TOOLS_BRANCH" "$BUILD_TOOLS_REPO" build_dir/build
+          cp arch/arm64/configs/deviceinfo build_dir/deviceinfo
           ls -la build_dir
 
-      - name: Build kernel
+      - name: Build kernel and generate rootfs + system.img
         working-directory: build_dir
         run: |
-          chmod +x build.sh
-          ./build.sh -b workdir 2>&1 | tee ../build.log
+          chmod +x build/build.sh
+          ./build/build.sh -b workdir 2>&1 | tee ../build.log
+
+          DEVICE_TAR=$(find out -name "device_*_usrmerge.tar.xz" | head -n 1)
+          [ -n "$DEVICE_TAR" ] || { echo "Device tarball not found in out/"; exit 1; }
+
+          ./build/prepare-fake-ota.sh "$DEVICE_TAR" ota
+          ./build/system-image-from-ota.sh ota/ubuntu_command images
 
       - name: Collect images
         if: always()
         run: |
           mkdir -p artifacts
           find build_dir -maxdepth 4 \( -name "boot.img" -o -name "vendor_boot.img" \
-            -o -name "dtbo.img" -o -name "*.tar.xz" \) -exec cp {} artifacts/ \;
+            -o -name "dtbo.img" -o -name "rootfs.img" -o -name "system.img" \
+            -o -name "*.tar.xz" \) -exec cp {} artifacts/ \;
           cp build.log artifacts/ || true
 
       - name: Upload
@@ -60,3 +68,4 @@ jobs:
         with:
           name: ut-kernel-tapas
           path: artifacts/
+          
