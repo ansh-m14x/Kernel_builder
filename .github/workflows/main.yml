@@ -3,7 +3,7 @@ name: Build Ubuntu Touch kernel
 on:
   workflow_dispatch:
   push:
-    branches: [builders]
+    branches: [Builders]
 
 env:
   BUILD_TOOLS_REPO: "https://gitlab.com"
@@ -39,7 +39,6 @@ jobs:
           mkdir -p build_dir/build
           git clone --depth 1 -b "$BUILD_TOOLS_BRANCH" "$BUILD_TOOLS_REPO" build_dir/build
           cp arch/arm64/configs/deviceinfo build_dir/deviceinfo
-          ls -la build_dir
 
       - name: Build kernel and generate rootfs + system.img
         working-directory: build_dir
