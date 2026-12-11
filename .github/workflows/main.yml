@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 180
     steps:
-      - name: Checkout ubuntu-touch branch
+      - name: Checkout Ubuntu-touch branch
         uses: actions/checkout@v4
         with:
           ref: Ubuntu-touch
@@ -22,16 +22,18 @@ jobs:
       - name: Check deviceinfo and gki_defconfig exist
         run: |
           for f in arch/arm64/configs/deviceinfo arch/arm64/configs/gki_defconfig; do
-            [ -f "$f" ] || { echo "Missing $f on ubuntu-touch branch"; exit 1; }
+            [ -f "$f" ] || { echo "Missing $f on Ubuntu-touch branch"; exit 1; }
           done
 
-      - name: Install build dependencies
+      - name: Free disk space and install build dependencies
         run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost
           sudo apt-get update
-          sudo apt-get install -y bc bison build-essential \
-            ca-certificates cpio curl flex git kmod libssl-dev libtinfo5 python2 \
-            sudo unzip wget xz-utils jq \
-            android-sdk-libsparse-utils python3 lz4 device-tree-compiler \
+          sudo apt-get install -y aria2 bc bison build-essential \
+            ca-certificates cpio curl dwarves flex gawk git kmod \
+            libdw-dev libelf-dev libssl-dev libtinfo5 pkg-config python2 python3 \
+            sudo unzip wget xz-utils zip zstd jq \
+            android-sdk-libsparse-utils lz4 device-tree-compiler \
             e2fsprogs dosfstools simg2img img2simg
 
       - name: Set up UBports build tools and copy deviceinfo
@@ -40,11 +42,38 @@ jobs:
           git clone --depth 1 -b "$BUILD_TOOLS_BRANCH" "$BUILD_TOOLS_REPO" build_dir/build
           cp arch/arm64/configs/deviceinfo build_dir/deviceinfo
 
+      - name: Pre-clone kernel and apply GKICA build fixes
+        working-directory: build_dir
+        run: |
+          set -eo pipefail
+          ./build/build.sh -b workdir -c
+
+          KSRC="workdir/downloads/Kernel_builder"
+          cd "$KSRC"
+
+          # Apply 0001-gki-fixup.patch if not already applied
+          curl -fsSL -o /tmp/0001-gki-fixup.patch \
+            "https://githubusercontent.com"
+          if patch -p1 --dry-run -s -f < /tmp/0001-gki-fixup.patch >/dev/null 2>&1; then
+            patch -p1 -s --batch --no-backup-if-mismatch < /tmp/0001-gki-fixup.patch
+          fi
+
+          # Add required Clang/Host warning flags from your GKICA workflow
+          grep -q 'Wno-implicit-function-declaration' Makefile || \
+            echo 'KBUILD_CFLAGS += -Wno-implicit-function-declaration' >> Makefile
+          grep -q 'Wno-unused-but-set-global' Makefile || \
+            echo 'KBUILD_HOSTCFLAGS += -Wno-unused-but-set-global' >> Makefile
+
       - name: Build kernel and generate rootfs + system.img
         working-directory: build_dir
         run: |
+          set -eo pipefail
           chmod +x build/build.sh
-          ./build/build.sh -b workdir 2>&1 | tee ../build.log
+          if ! ./build/build.sh -b workdir 2>&1 | tee ../build.log; then
+            echo "=== COMPILER ERRORS ==="
+            grep -n -C 5 "error:" ../build.log | tail -n 60 || true
+            exit 1
+          fi
 
           DEVICE_TAR=$(find out -name "device_*_usrmerge.tar.xz" | head -n 1)
           [ -n "$DEVICE_TAR" ] || { echo "Device tarball not found in out/"; exit 1; }
