@@ -17,6 +17,9 @@ concurrency:
   cancel-in-progress: false
 
 on:
+  schedule:
+    - cron: "0 4 * * 6"
+      timezone: "Asia/Jakarta"
   workflow_dispatch:
      inputs:
       kernel_variant:
@@ -35,10 +38,12 @@ on:
         description: "Root manager untuk varian KSU"
         type: choice
         options:
-          - BakaSU 
+          - BakaSU
+          - BakaSU-dev
           - KowSU
           - SukiSU-Nova+KPM
-          - KernelSU-Next-pershoot 
+          - KSUN
+          - KSUN-SUSFS
           - KernelSU-Official
         default: "BakaSU"
       ksu_ref:
@@ -114,7 +119,7 @@ jobs:
       TOOLCHAIN_TYPE: "${{ inputs.toolchain_type || 'android-tools' }}"
       DROIDSPACES_SUPPORT: "${{ github.event_name == 'workflow_dispatch' && format('{0}', inputs.droidspaces_support) != 'false' && 'true' || 'false' }}"   # mati saat schedule, ikut input saat manual
       SUSFS_SUPPORT: "${{ format('{0}', inputs.susfsSupport) == 'false' && 'false' || 'true' }}"   # bawaan: aktif
-      KSU_MANAGER: "${{ inputs.ksu_manager || 'BakaSU' }}"
+      KSU_MANAGER: "${{ inputs.ksu_manager || 'KSUN-SUSFS' }}"
       KSU_REF: "${{ inputs.ksu_ref || '' }}"
 
     steps:        
@@ -156,7 +161,11 @@ jobs:
           APT_LOG=$(mktemp)
           PKG0=$(dpkg-query -f '.\n' -W | wc -l)
           if ! {
-            sudo apt-get update -qq &&
+            # packages.microsoft.com answers 403 on some runners and makes `apt-get update` exit non-zero.
+            # Nothing installed below comes from it, so drop Microsoft apt sources first, then retry update.
+            sudo grep -rlsI 'packages.microsoft.com' /etc/apt/sources.list.d/ | xargs -r sudo rm -f
+            ok=0; for i in 1 2 3; do sudo apt-get update -qq && { ok=1; break; }; sleep 5; done
+            [ "$ok" = 1 ] &&
             sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq -o Dpkg::Use-Pty=0 \
               repo rsync aria2 bc bison libxml2-16 libxml2-dev libxml2-utils \
               build-essential ca-certificates clang cpio curl dwarves flex gawk gcc-aarch64-linux-gnu git \
@@ -468,11 +477,13 @@ jobs:
             "https://raw.githubusercontent.com/topnotchfreaks/kernel_patches/${TN_REF}/0001-gki-fixup.patch" \
             "https://raw.githubusercontent.com/Codename-riho/Kernel_builder/refs/heads/Builders/.github/Patches/0001-scripts-sign-builds.patch" \
             "https://raw.githubusercontent.com/topnotchfreaks/kernel_patches/${TN_REF}/0001-scripts-Don-t-append-and-dirty-to-localversion.patch" \
-            "https://raw.githubusercontent.com/topnotchfreaks/kernel_patches/${TN_REF}/0001-scripts-do-not-ship-full-auto_localversion.patch")
+            "https://raw.githubusercontent.com/topnotchfreaks/kernel_patches/${TN_REF}/0001-scripts-do-not-ship-full-auto_localversion.patch" \
+            "https://raw.githubusercontent.com/Codename-riho/Kernel_builder/refs/heads/Builders/.github/Patches/unicode_bypass_fix_6.1-.patch" \
+            "https://raw.githubusercontent.com/Codename-riho/Kernel_builder/refs/heads/Builders/.github/Patches/gki_ptrace.patch" \
+            "https://raw.githubusercontent.com/Codename-riho/Kernel_builder/refs/heads/Builders/.github/Patches/boefflaWLB.patch")
             
           # Use scripts/config for safe config manipulation
           scripts/config --file "$CONFIG_FILE" \
-            -e CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE \
             -e CONFIG_KALLSYMS \
             -e CONFIG_KALLSYMS_ALL \
             -e CONFIG_TCP_CONG_ADVANCED \
@@ -1053,6 +1064,12 @@ jobs:
               DEFAULT_REF=main
               NEED_SUSFS_PATCH=0
               ;;
+            BakaSU-dev)
+              REPO="Baka-SU/BakaSU"
+              SETUP_BRANCH=dev
+              DEFAULT_REF=dev
+              NEED_SUSFS_PATCH=0
+              ;;
             KowSU)
              REPO="KOWX712/KernelSU"
              SETUP_BRANCH=master
@@ -1068,7 +1085,13 @@ jobs:
               DEFAULT_REF=builtin
               NEED_SUSFS_PATCH=0
               ;;
-            KernelSU-Next-pershoot)
+            KSUN)
+              REPO="KernelSU-Next/KernelSU-Next"
+              SETUP_BRANCH=dev
+              DEFAULT_REF=dev
+              NEED_SUSFS_PATCH=0
+              ;;
+            KSUN-SUSFS|KernelSU-Next-pershoot)
               REPO="pershoot/KernelSU-Next"
               SETUP_BRANCH=dev-susfs
               DEFAULT_REF=dev-susfs
@@ -1735,13 +1758,12 @@ jobs:
           
           echo "✅ Flag Makefile ($TOOLCHAIN_TYPE) ditambahkan"
 
+      #Experimental Feature do with your own risk !!!
       - name: "🦎 Kernel Version Spoof (kompatibel SUSFS, VINTF tetap asli)"
         if: ${{ inputs.kernelSpoofVersion != '' }}
         working-directory: ${{ env.KERNEL_LOC_DIR }}/${{ env.KERNEL_NAME }}
         env:
           SPOOF_VERSION: ${{ inputs.kernelSpoofVersion }}
-          # Proses yang SELALU melihat versi ASLI (pemanggil libvintf). Nama proses utama, maks 15 karakter.
-          KEEP_COMMS: "init vendor_init system_server vold update_engine servicemanager hwservicemanage vndservicemanag vintf checkvintf"
           # 1 = catat nama tiap proses sekali di dmesg (SPOOF/REAL)
           VINTF_SPOOF_DEBUG: "0"
         run: |
@@ -1764,19 +1786,15 @@ jobs:
             || { echo "::error::BUILD_TIME tidak valid: '${BUILD_TIME:-}'"; exit 1; }
           [[ "$VINTF_SPOOF_DEBUG" =~ ^[01]$ ]] \
             || { echo "::error::VINTF_SPOOF_DEBUG harus 0 atau 1"; exit 1; }
-          for c in $KEEP_COMMS; do
-            [[ "$c" =~ ^[A-Za-z0-9_.-]{1,15}$ ]] \
-              || { echo "::error::Nama proses tidak valid di KEEP_COMMS: '$c'"; exit 1; }
-          done
 
           FULL_VERSION="${SPOOF_VERSION}${LOCAL_VERSION}-${BUILD_TIME}"
           if [ "${#FULL_VERSION}" -gt 64 ]; then
             echo "::error::Versi terlalu panjang (${#FULL_VERSION} > 64 karakter)"; exit 1
           fi
-          echo "➡️ Default untuk semua proses kecuali KEEP_COMMS (SUSFS menang bila aktif): $FULL_VERSION"
+          echo "➡️ Spoof untuk aplikasi (uid >= 10000), adb shell (uid 2000) dan zygote, lainnya versi asli: $FULL_VERSION"
 
           # ── 2) Patch kernel (anchor teks, bukan nomor baris) ──
-          export FULL_VERSION KEEP_COMMS VINTF_SPOOF_DEBUG
+          export FULL_VERSION VINTF_SPOOF_DEBUG
           # Patcher ditulis dalam Rust (rustc bawaan runner, tanpa crate eksternal)
           if ! command -v rustc >/dev/null 2>&1; then
             echo "ℹ️ rustc belum ada, memasang..."
@@ -1788,7 +1806,7 @@ jobs:
           cat > "$PATCHER_DIR/vintf_patcher.rs" <<'RUST'
           // vintf_patcher.rs - patch kernel (uname/proc) untuk Kernel Version Spoof.
           // Dikompilasi (rustc, tanpa cargo/crate eksternal) & dijalankan oleh workflow dari root source kernel.
-          // Env: FULL_VERSION, KEEP_COMMS (dipisah spasi), VINTF_SPOOF_DEBUG (0/1)
+          // Env: FULL_VERSION, VINTF_SPOOF_DEBUG (0/1)
           //
           // File dibaca per-byte (Latin-1 <-> char 1:1) supaya isi non-UTF-8 pada source kernel
           // tetap utuh saat ditulis kembali. Semua teks yang disisipkan murni ASCII.
@@ -1913,13 +1931,13 @@ jobs:
           #define VINTF_SPOOF_RELEASE "@RELEASE@"
           #define VINTF_SPOOF_DEBUG   @DEBUG@
 
-          /* false = proses pemanggil harus melihat versi kernel asli (VINTF) */
+          /* false = pemanggil BUKAN aplikasi/adb shell, harus melihat versi kernel asli */
           extern bool vintf_spoof_wanted(void);
 
           /*
            * Dipanggil setelah SUSFS:
-           *  - proses VINTF: release/version dikembalikan ke asli
-           *  - proses lain: spoof SUSFS dibiarkan; bila belum ada, pakai default workflow
+           *  - bukan aplikasi/adb shell: release/version dikembalikan ke asli
+           *  - aplikasi/adb shell: spoof SUSFS dibiarkan; bila belum ada, pakai default workflow
            */
           extern void vintf_spoof_apply(struct new_utsname *tmp);
 
@@ -1959,36 +1977,44 @@ jobs:
           #endif
 
           /*
-           * Nama proses (comm) bisa diganti aplikasi mana pun lewat prctl(PR_SET_NAME)
-           * atau /proc/self/comm, jadi nama saja tidak boleh jadi dasar kepercayaan.
-           * Hanya pemanggil dengan uid DAN euid root (0) atau system (1000) yang
-           * boleh dianggap pemanggil VINTF.
+           * Spoof HANYA untuk aplikasi dan shell adb. Dasarnya uid, bukan nama proses
+           * (comm bisa diganti aplikasi lewat prctl(PR_SET_NAME)):
+           *   uid >= 10000  aplikasi biasa (AID_APP_START), termasuk aplikasi yang diberi
+           *                 akses root oleh root manager: proses aplikasinya tetap uid app
+           *   uid == 2000   adb shell (AID_SHELL)
+           *   zygote/zygote64 (uid dan euid 0): System.getProperty("os.version") aplikasi
+           *                 adalah snapshot Zygote; kalau Zygote melihat versi asli, nilainya
+           *                 beda dengan uname() di aplikasi dan mudah terdeteksi
+           * Semua uid lain (root, system, HAL/daemon vendor, apexd, vold, init, ...)
+           * selalu melihat versi kernel ASLI. Proses yang sudah naik ke root (uid dan euid 0)
+           * juga melihat versi asli.
            */
-          static bool vintf_caller_trusted(void)
+          static bool vintf_spoof_target(void)
           {
               uid_t uid = __kuid_val(current_uid());
               uid_t euid = __kuid_val(current_euid());
+              char comm[TASK_COMM_LEN];
 
-              return (uid == 0 || uid == 1000) && (euid == 0 || euid == 1000);
+              if ((uid >= 10000 || uid == 2000) && (euid >= 10000 || euid == 2000))
+                  return true;
+
+              /* hanya root asli; nama proses utama, bukan nama thread */
+              if (uid != 0 || euid != 0)
+                  return false;
+              get_task_comm(comm, current->group_leader);
+              return !strcmp(comm, "zygote") || !strcmp(comm, "zygote64");
           }
 
           bool vintf_spoof_wanted(void)
           {
-              static const char * const keep[] = { @KEEP@ };
+              bool spoof;
+          #if VINTF_SPOOF_DEBUG
               char pname[TASK_COMM_LEN];
-              bool spoof = true;
-              int i;
 
               /* nama proses utama, bukan nama thread */
               get_task_comm(pname, current->group_leader);
-              if (vintf_caller_trusted()) {
-                  for (i = 0; i < ARRAY_SIZE(keep); i++) {
-                      if (!strcmp(pname, keep[i])) {
-                          spoof = false;
-                          break;
-                      }
-                  }
-              }
+          #endif
+              spoof = vintf_spoof_target();
           #if VINTF_SPOOF_DEBUG
               vintf_spoof_debug(pname, spoof);
           #endif
@@ -2001,7 +2027,7 @@ jobs:
 
               down_read(&uts_sem);
               if (!wanted) {
-                  /* VINTF: selalu versi asli, walau SUSFS sudah mengubahnya */
+                  /* bukan aplikasi/adb: selalu versi asli, walau SUSFS sudah mengubahnya */
                   strscpy(tmp->release, utsname()->release, sizeof(tmp->release));
                   strscpy(tmp->version, utsname()->version, sizeof(tmp->version));
               } else if (!strcmp(tmp->release, utsname()->release)) {
@@ -2033,15 +2059,7 @@ jobs:
                   Ok(v) => v,
                   Err(_) => die("FULL_VERSION tidak diset"),
               };
-              let keep: Vec<String> = env::var("KEEP_COMMS")
-                  .unwrap_or_default()
-                  .split_whitespace()
-                  .map(|w| w.to_string())
-                  .collect();
               let debug = env::var("VINTF_SPOOF_DEBUG").unwrap_or_else(|_| "0".to_string());
-              if keep.is_empty() {
-                  die("KEEP_COMMS kosong");
-              }
 
               let sys = "kernel/sys.c";
               let ver = "fs/proc/version.c";
@@ -2121,13 +2139,8 @@ jobs:
                   ""
               };
 
-              let keep_c = keep
-                  .iter()
-                  .map(|k| format!("\"{}\"", k))
-                  .collect::<Vec<_>>()
-                  .join(", ");
               let header = HEADER_TMPL.replace("@RELEASE@", &release).replace("@DEBUG@", &debug);
-              let func = FUNC_TMPL.replace("@KEEP@", &keep_c).replace("@SUSFS@", susfs_c);
+              let func = FUNC_TMPL.replace("@SUSFS@", susfs_c);
 
               let mut new_sys = format!("{}{}{}", &sys_src[..m_start], CALL, &sys_src[m_start..]);
               new_sys = format!("{}{}{}", &new_sys[..line_start], func, &new_sys[line_start..]);
@@ -2260,7 +2273,7 @@ jobs:
           fi
 
           echo "SPOOF_VERSION_APPLIED=${SPOOF_VERSION}" >> "$GITHUB_ENV"
-          echo "✅ Spoof terpasang: $FULL_VERSION (VINTF asli: $KEEP_COMMS)"
+          echo "✅ Spoof terpasang: $FULL_VERSION (aplikasi uid >= 10000, adb shell uid 2000, zygote)"
 
       - name: "✍️ Set kernel identity (localversion + build by/host)"
         working-directory: ${{ env.KERNEL_LOC_DIR }}/${{ env.KERNEL_NAME }}
@@ -2307,66 +2320,6 @@ jobs:
           # Bukti hasil akhir
           grep -nE "LINUX_COMPILE_(BY|HOST)" "$F"
 
-      - name: 🌡️ Patch thermal bind clamp
-        working-directory: ${{ env.KERNEL_LOC_DIR }}/${{ env.KERNEL_NAME }}
-        run: |
-          set -euo pipefail
-          T=$(mktemp -d)
-          trap 'rm -rf "$T"' EXIT
-          cat > "$T/p.rs" <<'EOF'
-          #![forbid(unsafe_code)]
-          use std::{fs, process};
-
-          const PATH: &str = "drivers/thermal/thermal_core.c";
-          const OLD: &[u8] = b"\tif (lower > upper || upper > max_state)\n\t\treturn -EINVAL;\n";
-          const NEW: &[u8] = b"\tif (upper > max_state)\n\t\tupper = max_state;\n\tif (lower > upper)\n\t\tlower = upper;\n";
-
-          fn positions(h: &[u8], n: &[u8]) -> Vec<usize> {
-              h.windows(n.len())
-                  .enumerate()
-                  .filter(|(_, w)| *w == n)
-                  .map(|(i, _)| i)
-                  .take(2)
-                  .collect()
-          }
-
-          fn run() -> std::io::Result<i32> {
-              let src = fs::read(PATH)?;
-              match positions(&src, OLD).as_slice() {
-                  [i] => {
-                      let mut out = Vec::with_capacity(src.len() + NEW.len());
-                      out.extend_from_slice(&src[..*i]);
-                      out.extend_from_slice(NEW);
-                      out.extend_from_slice(&src[*i + OLD.len()..]);
-
-                      let tmp = format!("{PATH}.tmp");
-                      fs::write(&tmp, &out)?;
-                      fs::set_permissions(&tmp, fs::metadata(PATH)?.permissions())?;
-                      fs::rename(&tmp, PATH)?; // atomik
-                      println!("✅ Patch thermal clamp berhasil diterapkan!");
-                      Ok(0)
-                  }
-                  [] if positions(&src, NEW).len() == 1 => {
-                      println!("ℹ️ Sudah dipatch, dilewati");
-                      Ok(0)
-                  }
-                  _ => {
-                      eprintln!("❌ pattern not found / tidak unik");
-                      Ok(1)
-                  }
-              }
-          }
-
-          fn main() {
-              process::exit(run().unwrap_or_else(|e| {
-                  eprintln!("❌ {e}");
-                  1
-              }));
-          }
-          EOF
-          rustc --edition 2021 -C opt-level=0 -C debuginfo=0 "$T/p.rs" -o "$T/p"
-          "$T/p"
-
       - name: "🛡️ Guard VINTF"
         working-directory: ${{ env.KERNEL_LOC_DIR }}/${{ env.KERNEL_NAME }}
         run: |
@@ -2410,7 +2363,7 @@ jobs:
           set -o pipefail
           trap 'echo "💾 Sisa disk:"; df -h / | tail -n 1' EXIT
 
-          LTO=thin \
+          LTO=full \
           BUILD_CONFIG=${{ env.KERNEL_LOC_DIR }}/${{ env.KERNEL_NAME }}/build.config.gki.aarch64 \
           build/build.sh -j"$(nproc --all)" 2>&1 | tee build_full.log
 
@@ -2423,7 +2376,15 @@ jobs:
           fi
           echo "Membaca $CONFIG_OUT"
 
-          CHECK_LIST="CONFIG_LTO_CLANG_THIN CONFIG_TCP_CONG_BBR3 CONFIG_ZRAM_DEF_COMP_LZ4 CONFIG_CRYPTO_LZO CONFIG_DEBUG_INFO_BTF"
+          # ── Mode LTO aktif (full | thin | none) dibaca dari .config ──
+          if   grep -q '^CONFIG_LTO_CLANG_FULL=y' "$CONFIG_OUT"; then LTO_MODE=full
+          elif grep -q '^CONFIG_LTO_CLANG_THIN=y' "$CONFIG_OUT"; then LTO_MODE=thin
+          elif grep -q '^CONFIG_LTO_NONE=y'       "$CONFIG_OUT"; then LTO_MODE=none
+          else LTO_MODE=unknown; fi
+          echo "$VARIANT_NAME $LTO_MODE" > "$WORK_DIR/lto_info.txt"
+          echo "  ℹ Active LTO Mode: $LTO_MODE"
+          
+          CHECK_LIST="CONFIG_TCP_CONG_BBR3 CONFIG_ZRAM_DEF_COMP_LZ4 CONFIG_CRYPTO_LZO CONFIG_DEBUG_INFO_BTF"
           CHECK_LIST="$CHECK_LIST${EXTRA_CHECK_CONFIGS:+ $EXTRA_CHECK_CONFIGS}"
           if [ "$ENABLE_KSU" = "true" ]; then
             CHECK_LIST="$CHECK_LIST CONFIG_KSU"
@@ -2462,7 +2423,7 @@ jobs:
           make ARCH=arm64 LLVM=1 $HOST O=out olddefconfig
 
           # Pastikan config penting tidak hilang setelah resolusi dependensi
-          CHECK_LIST="CONFIG_LTO_CLANG_THIN CONFIG_TCP_CONG_BBR3 CONFIG_ZRAM_DEF_COMP_LZ4 CONFIG_CRYPTO_LZO CONFIG_DEBUG_INFO_BTF"
+          CHECK_LIST="CONFIG_TCP_CONG_BBR3 CONFIG_ZRAM_DEF_COMP_LZ4 CONFIG_CRYPTO_LZO CONFIG_DEBUG_INFO_BTF"
           CHECK_LIST="$CHECK_LIST${EXTRA_CHECK_CONFIGS:+ $EXTRA_CHECK_CONFIGS}"
           if [ "$ENABLE_KSU" = "true" ]; then
             CHECK_LIST="$CHECK_LIST CONFIG_KSU"
@@ -2471,6 +2432,14 @@ jobs:
 
           # Baca .config sekali saja: daftar semua opsi yang bernilai =y
           ENABLED=" $({ grep -E '^CONFIG_[A-Za-z0-9_]+=y$' out/.config || true; } | cut -d= -f1 | tr '\n' ' ') "
+
+          # ── Mode LTO aktif (full | thin | none) dibaca dari .config ──
+          if   grep -q '^CONFIG_LTO_CLANG_FULL=y' out/.config; then LTO_MODE=full
+          elif grep -q '^CONFIG_LTO_CLANG_THIN=y' out/.config; then LTO_MODE=thin
+          elif grep -q '^CONFIG_LTO_NONE=y'       out/.config; then LTO_MODE=none
+          else LTO_MODE=unknown; fi
+          echo "$VARIANT_NAME $LTO_MODE" > "$WORK_DIR/lto_info.txt"
+          echo "  ℹ Active LTO Mode: $LTO_MODE"
 
           # Catat hasil (format: varian CONFIG ok|miss); dirangkum satu kali di job "Package Kernels"
           CHECK_FILE="$WORK_DIR/config_check.txt"
@@ -2503,6 +2472,46 @@ jobs:
           # --skip_encoding_btf_enum64 tetap dipertahankan karena BTF 5.15 belum mengenal enum64.
           PAHOLE_FLAGS="--btf_gen_floats --skip_encoding_btf_enum64"
           make ARCH=arm64 LLVM=1 $HOST PAHOLE_FLAGS="$PAHOLE_FLAGS" O=out -j"$(nproc --all)" Image 2>&1 | tee "$WORK_DIR/build_full.log"
+
+      - name: "📋 Catat warning proses build"
+        if: always()
+        working-directory: ${{ env.WORK_DIR }}
+        env:
+          VARIANT_NAME: ${{ env.KERNEL_TAG }}
+        run: |
+          set +e
+          LOG=build_full.log
+          if [ ! -s "$LOG" ]; then
+            printf '%s\t0\t-\t-\t(log build tidak ada)\n' "$VARIANT_NAME" > warn_info.txt
+            exit 0
+          fi
+          TAB="$(printf '\t')"
+          # Ambil baris warning compiler/linker/objtool/resolve_btfids (tanpa kode warna ANSI)
+          sed 's/\x1b\[[0-9;]*m//g' "$LOG" \
+            | grep -E 'warning:|(^|[^A-Za-z])WARN(ING)?:' > warn_raw.txt
+          # Format: varian <TAB> jumlah <TAB> flag <TAB> lokasi <TAB> pesan (pesan identik digabung)
+          awk -v v="$VARIANT_NAME" '
+            function trim(s){ gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
+            {
+              i = index($0, "warning:")
+              if (i > 0) { loc = trim(substr($0, 1, i-1)); msg = trim(substr($0, i+8)) }
+              else if (match($0, /WARN(ING)?:/)) { loc = trim(substr($0, 1, RSTART-1)); msg = trim(substr($0, RSTART+RLENGTH)) }
+              else next
+              sub(/:$/, "", loc); sub(/:[0-9]+$/, "", loc)
+              sub(/^.*\/(common|clo)\//, "", loc)
+              gsub(/\t/, " ", msg); gsub(/\t/, " ", loc)
+              flag = "-"
+              if (match(msg, /\[-W[A-Za-z0-9_+=-]+\]$/)) flag = substr(msg, RSTART+1, RLENGTH-2)
+              if (loc == "") loc = "-"
+              if (!(msg in cnt)) { first[msg] = loc; fl[msg] = flag }
+              cnt[msg]++
+            }
+            END {
+              n = 0
+              for (m in cnt) { printf "%s\t%d\t%s\t%s\t%s\n", v, cnt[m], fl[m], first[m], m; n++ }
+              if (n == 0) printf "%s\t0\t-\t-\t(tidak ada warning)\n", v
+            }' warn_raw.txt | sort -t "$TAB" -k2,2nr > warn_info.txt
+          echo "📋 Warning build: $(wc -l < warn_raw.txt) baris, $(wc -l < warn_info.txt) unik"
                                   
       - name: "🚨 Kumpulkan Log Error (Jika Gagal)"
         if: failure()
@@ -2526,6 +2535,8 @@ jobs:
             ${{ env.WORK_DIR }}/config_check.txt
             ${{ env.WORK_DIR }}/ksu_info.txt
             ${{ env.WORK_DIR }}/bbr_info.txt
+            ${{ env.WORK_DIR }}/lto_info.txt
+            ${{ env.WORK_DIR }}/warn_info.txt
           retention-days: 1
           if-no-files-found: ignore
           
@@ -2582,7 +2593,7 @@ jobs:
     needs: [build-kernels]
     if: ${{ !cancelled() }}
     permissions:
-      contents: read
+      contents: write
       actions: read
     steps:
       - name: "📥 Download kernel artifacts"
@@ -2601,6 +2612,8 @@ jobs:
           CHECKS=$(find ./artifacts -type f -name config_check.txt 2>/dev/null | sort)
           KSU_INFOS=$(find ./artifacts -type f -name ksu_info.txt 2>/dev/null | sort)
           BBR_INFOS=$(find ./artifacts -type f -name bbr_info.txt 2>/dev/null | sort)
+          LTO_INFOS=$(find ./artifacts -type f -name lto_info.txt 2>/dev/null | sort)
+          WARN_INFOS=$(find ./artifacts -type f -name warn_info.txt 2>/dev/null | sort)
           INFO_FILE="kernel_config_info.md"
           DATE_WIB=$(TZ=Asia/Jakarta date +'%Y-%m-%d')
 
@@ -2633,7 +2646,15 @@ jobs:
                   }
                 }'
             fi
-
+            
+            # ── LTO: mode aktif dari .config ──
+            if [ -n "$LTO_INFOS" ]; then
+              # shellcheck disable=SC2086
+              cat $LTO_INFOS | awk '
+                { m[$2]=m[$2] (m[$2]==""?"":", ") $1 }
+                END { for (k in m) print "- ℹ️ `LTO=" k "` (" m[k] ")" }'
+            fi
+            
             # ── 2. Detail KSU (varian dengan nilai sama digabung satu baris) ──
             if [ -n "$KSU_INFOS" ]; then
               echo
@@ -2668,6 +2689,53 @@ jobs:
                     printf "| %s | %s | `%s` | `%s` | %s B | %s file, %s hunk, +%s/-%s | dipatch %s, offset %s, fuzz %s | %s |\n", \
                       vars[order[i]], p[1], p[2], substr(p[3],1,12), p[4], p[5], p[6], p[7], p[8], p[9], p[10], p[11], status }
                 }'
+            fi
+
+            # ── 4. Warning dari proses build ──
+            if [ -n "$WARN_INFOS" ]; then
+              echo
+              echo "### ⚠️ Warning generated by build process"
+              # shellcheck disable=SC2086
+              cat $WARN_INFOS | awk -F'\t' '
+                function esc(s) { gsub(/\|/, "\\|", s); gsub(/</, "\\&lt;", s); gsub(/>/, "\\&gt;", s); return s }
+                {
+                  v=$1
+                  if (!(v in sv)) { sv[v]=1; vo[++nv]=v }
+                  if ($2+0 == 0) next
+                  tot[v]+=$2; uniq[v]++
+                  fc[v SUBSEP $3]+=$2
+                  if (nd[v] < 10) {
+                    nd[v]++
+                    det[v] = det[v] sprintf("| %d | `%s` | %s |\n", $2, esc(substr($4,1,80)), esc(substr($5,1,160)))
+                  }
+                }
+                END {
+                  print "| Varian | Total | Unik | Flag teratas |"
+                  print "|---|---|---|---|"
+                  for (i=1; i<=nv; i++) {
+                    v=vo[i]; top=""
+                    for (r=1; r<=5; r++) {
+                      best=""; bc=0
+                      for (k in fc) { split(k, a, SUBSEP); if (a[1]!=v || (k in used)) continue; if (fc[k]>bc) { bc=fc[k]; best=k } }
+                      if (best=="") break
+                      used[best]=1; split(best, a, SUBSEP)
+                      top = top (top==""?"":", ") (a[2]=="-" ? "tanpa flag" : a[2]) " (" bc ")"
+                    }
+                    printf "| %s | %d | %d | %s |\n", v, tot[v], uniq[v], (top==""?"—":top)
+                  }
+                  for (i=1; i<=nv; i++) { v=vo[i]; if (tot[v]==0) continue
+                    print ""
+                    print "<details><summary>" v ": " nd[v] " warning teratas</summary>"
+                    print ""
+                    print "| Jml | Lokasi | Pesan |"
+                    print "|---|---|---|"
+                    printf "%s", det[v]
+                    print ""
+                    print "</details>"
+                  }
+                }'
+              echo
+              echo "Daftar lengkap: artifact \`config-check-<varian>\` → \`warn_info.txt\`"
             fi
 
             echo
@@ -2785,6 +2853,15 @@ jobs:
           archive: false
           retention-days: 30
           if-no-files-found: error
+
+      - name: "⬆️ Upload to GitHub Release"
+        if: needs.build-kernels.result == 'success' && github.event_name == 'schedule'
+        uses: softprops/action-gh-release@v3
+        with:
+          token: ${{ github.token }}
+          tag_name: "CryoStock"
+          files: ${{ env.ZIP_NAME }}
+          fail_on_unmatched_files: true
           
       - name: "📱 Send to Telegram"
         if: ${{ !cancelled() }}
@@ -2794,7 +2871,8 @@ jobs:
           JOB_STATUS: ${{ job.status }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_USER_ID: ${{ secrets.TELEGRAM_USER_ID }}
-          TELEGRAM_IMAGE_URL: ${{ secrets.TELEGRAM_IMAGE_URL }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_IMAGE_URL: ${{ secrets.CITELEGRAM_IMAGE_URL }}
           KERNEL_VARIANT: ${{ inputs.kernel_variant || 'all' }}
           KSU_MANAGER: ${{ inputs.ksu_manager || 'BakaSU' }}
           KSU_REF: ${{ inputs.ksu_ref }}
@@ -2802,35 +2880,73 @@ jobs:
           DROIDSPACES_SUPPORT: ${{ github.event_name == 'workflow_dispatch' && format('{0}', inputs.droidspaces_support) != 'false' && 'true' || 'false' }}
           TOOLCHAIN_TYPE: ${{ inputs.toolchain_type || 'android-tools' }}
           CUSTOM_CLANG_REPO: ${{ inputs.customClangRepo }}
-          DEVICE_NAME: "Redmi Note 12 4G"
+          DEVICE_NAME: "Redmi Note 12 4G, Redmi Note 13 4G"
           SPOOF_INPUT: ${{ inputs.kernelSpoofVersion }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RELEASE_TAG: "CryoStock"                         # must match tag_name of the release step
+          RELEASE_OUTCOME: ${{ steps.release.outcome }}    # success / skipped / failure (empty if no release step)
+          TG_RICH: "true"                                  # false = always use classic HTML message
         run: |
           set -uo pipefail
           set +e   # notifikasi tidak boleh menggagalkan workflow
-          if [ -z "${TELEGRAM_BOT_TOKEN:-}" ] || [ -z "${TELEGRAM_USER_ID:-}" ]; then
+          # Tujuan pesan: run terjadwal (schedule) -> TELEGRAM_CHAT_ID (channel/grup),
+          #               run manual / lainnya  -> TELEGRAM_USER_ID (chat pribadi)
+          CHAT_TARGET="${TELEGRAM_USER_ID:-}"
+          if [ "${GITHUB_EVENT_NAME:-}" = "schedule" ]; then
+            if [ -n "${TELEGRAM_CHAT_ID:-}" ]; then
+              CHAT_TARGET="${TELEGRAM_CHAT_ID}"
+            else
+              echo "::warning::TELEGRAM_CHAT_ID kosong, run terjadwal dikirim ke TELEGRAM_USER_ID"
+            fi
+          fi
+          if [ -z "${TELEGRAM_BOT_TOKEN:-}" ] || [ -z "${CHAT_TARGET}" ]; then
             echo "::notice::Secret Telegram belum diisi, notifikasi dilewati"; exit 0
           fi
           API="https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}"
           esc() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 
+          # tg_send <classic_html> <rich_html> <buttons_json>
+          # 1) Rich Message (Bot API 10.5+)  2) sendPhoto (banner)  3) sendMessage. Falls through on any error.
           tg_send() {
-            local text="$1" len resp
-            len=$(printf '%s' "$text" | sed -e 's/<[^>]*>//g' | wc -m)
-            if [ -n "${TELEGRAM_IMAGE_URL:-}" ] && [ "$len" -le 1000 ]; then
+            local classic="$1" rich="$2" buttons="${3:-[]}" markup len resp img_url
+            # the secret may hold a pasted <img src=...> tag or quotes: keep only the bare http(s) URL
+            img_url=$(printf '%s' "${TELEGRAM_IMAGE_URL:-}" | sed -n -E 's/.*(https?:\/\/[^"'"'"' <>]+).*/\1/p' | head -n1)
+            markup=$(jq -cn --argjson b "$buttons" '{inline_keyboard:$b}')
+
+            if [ "${TG_RICH:-true}" = "true" ] && [ -n "$rich" ]; then
+              # banner (TELEGRAM_IMAGE_URL) goes on top as <img>; if Telegram rejects it, retry without
+              local try img=""
+              [ -n "$img_url" ] && img="<img src=\"$(printf '%s' "$img_url" | esc)\">"
+              for try in "${img}${rich}" "$rich"; do
+                resp=$(curl -sS "$API/sendRichMessage" \
+                  --data-urlencode "chat_id=${CHAT_TARGET}" \
+                  --data-urlencode "rich_message=$(jq -cn --arg h "$try" '{html:$h,skip_entity_detection:true}')" \
+                  --data-urlencode "reply_markup=${markup}")
+                if echo "$resp" | jq -e '.ok' >/dev/null 2>&1; then echo "✅ Telegram terkirim (rich message)"; return 0; fi
+                echo "::warning::sendRichMessage ditolak: $(echo "$resp" | jq -r '.description // empty' 2>/dev/null)"
+                [ -n "$img" ] || break
+                img=""
+              done
+              echo "::warning::Fallback ke HTML biasa."
+            fi
+
+            len=$(printf '%s' "$classic" | sed -e 's/<[^>]*>//g' | wc -m)
+            if [ -n "$img_url" ] && [ "$len" -le 1000 ]; then
               resp=$(curl -sS "$API/sendPhoto" \
-                --data-urlencode "chat_id=${TELEGRAM_USER_ID}" \
-                --data-urlencode "photo=${TELEGRAM_IMAGE_URL}" \
-                --data-urlencode "caption=${text}" \
-                --data-urlencode "parse_mode=HTML")
+                --data-urlencode "chat_id=${CHAT_TARGET}" \
+                --data-urlencode "photo=${img_url}" \
+                --data-urlencode "caption=${classic}" \
+                --data-urlencode "parse_mode=HTML" \
+                --data-urlencode "reply_markup=${markup}")
               if echo "$resp" | jq -e '.ok' >/dev/null 2>&1; then echo "✅ Telegram terkirim (foto)"; return 0; fi
               echo "::warning::sendPhoto ditolak: $(echo "$resp" | jq -r '.description // empty' 2>/dev/null). Coba kirim teks."
             fi
             resp=$(curl -sS "$API/sendMessage" \
-              --data-urlencode "chat_id=${TELEGRAM_USER_ID}" \
+              --data-urlencode "chat_id=${CHAT_TARGET}" \
               --data-urlencode "parse_mode=HTML" \
               --data-urlencode 'link_preview_options={"is_disabled":true}' \
-              --data-urlencode "text=${text}")
+              --data-urlencode "reply_markup=${markup}" \
+              --data-urlencode "text=${classic}")
             if echo "$resp" | jq -e '.ok' >/dev/null 2>&1; then echo "✅ Telegram terkirim (teks)"; return 0; fi
             echo "::warning::Telegram menolak pesan: $(echo "$resp" | jq -r '.description // empty' 2>/dev/null)"; return 1
           }
@@ -2879,29 +2995,53 @@ jobs:
             [ -z "$BD" ] || DATE=$(head -n1 "$BD" | tr -d '\r\n')
             [[ "$DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || DATE=$(TZ=Asia/Jakarta date +'%Y-%m-%d')
 
-            MSG="✅ <b>Kernel Build Successful</b>
+            NOW=$(TZ=Asia/Jakarta date '+%Y-%m-%d %H:%M:%S WIB')
+            REL_BASE="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases"
+            if [ "${RELEASE_OUTCOME:-}" = "success" ]; then
+              DL_URL="${REL_BASE}/download/${RELEASE_TAG}/${ZIP_NAME}"
+              REL_URL="${REL_BASE}/tag/${RELEASE_TAG}"
+              TITLE_URL="$REL_URL"
+              BUTTONS=$(jq -cn --arg dl "$DL_URL" --arg rel "$REL_URL" --arg run "$RUN_URL" \
+                '[[{text:"⬇️ Download ZIP",url:$dl,style:"primary"}],
+                  [{text:"🏷 Release",url:$rel},{text:"🔍 Build log",url:$run}]]')
+            else
+              TITLE_URL="$RUN_URL"
+              BUTTONS=$(jq -cn --arg run "$RUN_URL" \
+                '[[{text:"⬇️ Download (Artifacts)",url:$run,style:"primary"}]]')
+            fi
 
-          <b>📦 Build Information:</b>
-          • Kernel: <code>Linux ${KVER_SHOW}</code>
-          • Android: <code>13-16</code>
-          • Branch: <code>android13-5.15-lts</code> (GKI), <code>kernel.lnx.5.15.r16-rel</code> (CLO)
-          • Device: <code>${DEVICE_NAME}</code>
+            INFO=$(printf '%-12s : %s\n' \
+              "Kernel" "Linux ${KVER_SHOW}" \
+              "Android" "13-17" \
+              "Branch" "android13-5.15 (GKI), kernel.lnx.5.15.r16-rel (CLO)" \
+              "Device" "${DEVICE_NAME}")
+            CONF=$(printf '%-12s : %s\n' \
+              "LTO" "Full" \
+              "Tick Rate" "250 Hz" \
+              "Kernel Mode?" "Daily" \
+              "Images" "${IMAGES}" \
+              "Variant" "${VARIANT_TEXT}" \
+              "KSU Manager" "${MANAGER}" \
+              "SUSFS" "${SUSFS_TEXT}" \
+              "Droidspaces" "${DROIDSPACES_TEXT}" \
+              "Version" "Cryo-GKI-${DATE}, Cryo-CLO-${DATE}" \
+              "Build Tools" "${BUILD_TOOLS}")
 
-          <b>👾 Configuration:</b>
-          • LTO: <code>Full</code>
-          • Tick Rate: <code>250 Hz</code>
-          • Images: <code>${IMAGES}</code>
-          • Varian Build: <code>${VARIANT_TEXT}</code>
-          • KSU Manager: <code>${MANAGER}</code>
-          • SUSFS: <code>${SUSFS_TEXT}</code>
-          • Droidspaces: <code>${DROIDSPACES_TEXT}</code>
-          • Local Version: <code>Cryo-GKI-${DATE}</code>, <code>Cryo-CLO-${DATE}</code>
-          • Build Tools: <code>${BUILD_TOOLS}</code>
+            CLASSIC="<a href=\"${TITLE_URL}\"><b>Cryo Kernel · GKI + CLO</b></a>
+          ✅ Build successful · ${NOW}
 
-          🕐 <b>Build Date:</b> $(TZ=Asia/Jakarta date '+%Y-%m-%d %H:%M:%S WIB')
-          📦 <b>Package:</b> <code>${ZIP_NAME}</code>
-
-          🔗 <a href=\"${RUN_URL}\">Unduh dari Artifacts (halaman run)</a>"
+          <b>BUILD INFO</b>
+          <pre><code>${INFO}</code></pre>
+          <b>CONFIGURATION</b>
+          <pre><code>${CONF}</code></pre>
+          📦 <code>${ZIP_NAME}</code>"
+            RICH="<h2><a href=\"${TITLE_URL}\">Cryo Kernel · GKI + CLO</a></h2>
+          <p>✅ Build successful · ${NOW}</p>
+          <h3>BUILD INFO</h3>
+          <pre><code>${INFO}</code></pre>
+          <h3>CONFIGURATION</h3>
+          <pre><code>${CONF}</code></pre>
+          <p>📦 <code>${ZIP_NAME}</code></p>"
           else
             
           # ───── GAGAL ─────
@@ -2931,26 +3071,42 @@ jobs:
               [ "$JOB_STATUS"  = "success" ] || FAILED+="• <b>Package Kernels</b> → <code>lihat log job ini</code>"$'\n'
             fi
 
-            MSG="❌ <b>Kernel Build Failed</b>
+            NOW=$(TZ=Asia/Jakarta date '+%Y-%m-%d %H:%M:%S WIB')
+            FAILED_LI=$(printf '%s' "$FAILED" | sed -e 's/^• \(.*\)$/<li>\1<\/li>/')
+            BUTTONS=$(jq -cn --arg run "$RUN_URL" '[[{text:"🔍 Build log",url:$run,style:"danger"}]]')
 
-          <b>📦 Build Information:</b>
-          • Kernel: <code>Linux ${KVER_SHOW}</code>
-          • Branch: <code>android13-5.15-lts</code> (GKI), <code>kernel.lnx.5.15.r16-rel</code> (CLO)
-          • Device: <code>$(printf '%s' "$DEVICE_NAME" | esc)</code>
+            INFO=$(printf '%-12s : %s\n' \
+              "Kernel" "Linux ${KVER_SHOW}" \
+              "Branch" "android13-5.15-lts (GKI), kernel.lnx.5.15.r16-rel (CLO)" \
+              "Device" "$(printf '%s' "$DEVICE_NAME" | esc)")
+            CONF=$(printf '%-12s : %s\n' \
+              "Variant" "${VARIANT_TEXT}" \
+              "KSU Manager" "${MANAGER}" \
+              "SUSFS" "${SUSFS_TEXT}" \
+              "Droidspaces" "${DROIDSPACES_TEXT}" \
+              "Build Tools" "${BUILD_TOOLS}")
 
-          <b>👾 Configuration:</b>
-          • Varian Build: <code>${VARIANT_TEXT}</code>
-          • KSU Manager: <code>${MANAGER}</code>
-          • SUSFS: <code>${SUSFS_TEXT}</code>
-          • Droidspaces: <code>${DROIDSPACES_TEXT}</code>
-          • Build Tools: <code>${BUILD_TOOLS}</code>
+            CLASSIC="<a href=\"${RUN_URL}\"><b>Cryo Kernel · GKI + CLO</b></a>
+          ❌ Build failed · ${NOW}
 
-          💥 <b>Gagal di:</b>
+          <b>BUILD INFO</b>
+          <pre><code>${INFO}</code></pre>
+          <b>CONFIGURATION</b>
+          <pre><code>${CONF}</code></pre>
+          💥 <b>Failed at:</b>
           ${FAILED}
-          🕐 <b>Build Date:</b> $(TZ=Asia/Jakarta date '+%Y-%m-%d %H:%M:%S WIB')
-          🔍 Cek <a href=\"${RUN_URL}\">workflow logs</a> (artifact <code>error-logs-*</code> berisi build_full.log)"
+          Error logs: artifact <code>error-logs-*</code> (build_full.log)"
+            RICH="<h2><a href=\"${RUN_URL}\">Cryo Kernel · GKI + CLO</a></h2>
+          <p>❌ Build failed · ${NOW}</p>
+          <h3>BUILD INFO</h3>
+          <pre><code>${INFO}</code></pre>
+          <h3>CONFIGURATION</h3>
+          <pre><code>${CONF}</code></pre>
+          <h3>FAILED AT</h3>
+          <ul>${FAILED_LI}</ul>
+          <p>Error logs: artifact <code>error-logs-*</code> (build_full.log)</p>"
           fi
 
-          tg_send "$MSG"
+          tg_send "$CLASSIC" "$RICH" "$BUTTONS"
           exit 0
           
