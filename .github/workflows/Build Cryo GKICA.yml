@@ -2769,7 +2769,7 @@ jobs:
           set -e
 
           # Clone AnyKernel3
-          git clone --depth=1 https://github.com/ansh-m14x/AnyKernel3.git -b master AnyKernel3
+          git clone --depth=1 https://github.com/ansh-m14x/Anykernel3-tapas.git -b master AnyKernel3
 
           # Copy kernel images
           find ./artifacts -name "Image.*" -exec cp {} AnyKernel3/ \;
